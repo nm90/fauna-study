@@ -136,6 +136,11 @@ kbd {
   outline: 3px solid var(--sun);
   outline-offset: 2px;
 }
+/* The hidden attribute must always win over component display rules
+   (e.g. quiz answers are hidden until the question is answered). */
+[hidden] {
+  display: none !important;
+}
 .wrap {
   width: 100%;
   max-width: 1120px;
