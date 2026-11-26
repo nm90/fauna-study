@@ -19,6 +19,8 @@ The repo contains no photos. The browser loads them at runtime:
 
 Every photo links to its source. Responses are cached in `localStorage` for 30 days, and requests are rate-limited so the app stays polite to both APIs.
 
+Flashcards, quizzes and species pages show each plant's **set of photos** (swipe, or use the arrows). Any image that fails to load is skipped: the app first tries backup sizes, then moves on to the next photo. If none load, flashcards and quizzes show the plant's field description instead.
+
 ## Run locally
 
 ES modules need an HTTP server (opening `file://` won't work):

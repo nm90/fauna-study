@@ -1188,3 +1188,89 @@ legend {
     transition: none !important;
   }
 }
+
+/* ───────────── Photo galleries ───────────── */
+.gal-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 0;
+  background: rgb(0 0 0 / 0.45);
+  color: #fff;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0 0 3px;
+  opacity: 0.85;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+.gal-btn:hover {
+  opacity: 1;
+  background: rgb(0 0 0 / 0.65);
+}
+.gal-btn.prev {
+  left: 8px;
+}
+.gal-btn.next {
+  right: 8px;
+}
+.gal-btn[hidden],
+.gal-dots[hidden] {
+  display: none;
+}
+.gal-dots {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.35);
+}
+.gal-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.5);
+}
+.gal-dots i.on {
+  background: #fff;
+}
+.gallery-photo.loading img {
+  opacity: 0.4;
+}
+.gallery-photo {
+  touch-action: pan-y;
+}
+.credit {
+  z-index: 3;
+}
+.gallery-photo:has(.gal-dots:not([hidden])) .credit {
+  bottom: 34px;
+}
+.thumb.broken {
+  display: none;
+}
+.fallback-clue {
+  margin: 12px 4px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--sun-soft);
+  font-size: 0.95rem;
+}
+@media (hover: none) {
+  .gal-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 1.3rem;
+  }
+}

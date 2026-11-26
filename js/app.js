@@ -63,48 +63,241 @@ function photoBox({ id, cls = "", alt = "" }) {
   return `<div class="photo loading ${cls}" data-photo="${esc(id)}" data-alt="${esc(alt)}"><span class="ph">${LEAF_SVG}</span></div>`;
 }
 
-function renderPhoto(el, photo, { alt = "", credit = true, size = "src" } = {}) {
-  el.classList.remove("loading");
-  if (!photo) {
-    el.classList.add("empty");
-    el.innerHTML = `<span class="ph">${LEAF_SVG}<small>Photo unavailable</small></span>`;
-    return;
-  }
-  el.classList.remove("empty");
-  const img = new Image();
-  img.alt = alt;
-  img.decoding = "async";
-  img.referrerPolicy = "no-referrer";
-  img.src = photo[size] || photo.src;
-  img.onerror = () => {
-    if (size !== "src" && photo.src && img.src !== photo.src) img.src = photo.src;
-    else renderPhoto(el, null);
-  };
-  el.replaceChildren(img);
-  if (credit) addCredit(el, photo);
-}
+/**
+ * A self-healing photo gallery mounted into a `.photo` element.
+ * Photos can arrive in batches (Wikipedia first, iNaturalist later). If an
+ * image fails, its backup URLs are tried, then it is dropped and the next
+ * photo is shown. "Photo unavailable" only appears once every source is
+ * exhausted.
+ */
+function createGallery(el, { alt = "", credit = true, size = "src", nav = true, thumbsEl = null, onEmpty = null } = {}) {
+  let list = [];
+  let i = -1;
+  let pending = 0;
+  let more = null; // optional lazy loader used only when everything else failed
+  let creditOn = credit;
+  let currentAlt = alt;
+  const seen = new Set();
 
-function addCredit(el, photo) {
-  if (!photo || el.querySelector(".credit")) return;
+  el.classList.add("loading", "gallery-photo");
+  el.classList.remove("empty");
+  el.innerHTML = `<span class="ph">${LEAF_SVG}</span>`;
+
+  const img = new Image();
+  img.decoding = "async";
+  img.alt = currentAlt;
   const cap = document.createElement("a");
   cap.className = "credit";
-  cap.href = photo.link || "#";
   cap.target = "_blank";
   cap.rel = "noopener";
-  cap.textContent = photo.credit;
+  cap.hidden = true;
   cap.addEventListener("click", (e) => e.stopPropagation());
-  el.append(cap);
+
+  let prevBtn, nextBtn, dots;
+  if (nav) {
+    prevBtn = Object.assign(document.createElement("button"), { type: "button", className: "gal-btn prev", innerHTML: "‹" });
+    nextBtn = Object.assign(document.createElement("button"), { type: "button", className: "gal-btn next", innerHTML: "›" });
+    prevBtn.setAttribute("aria-label", "Previous photo");
+    nextBtn.setAttribute("aria-label", "Next photo");
+    dots = Object.assign(document.createElement("div"), { className: "gal-dots" });
+    for (const [b, d] of [[prevBtn, -1], [nextBtn, 1]]) {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        step(d);
+      });
+    }
+    // Swipe left/right on touch screens.
+    let x0 = null;
+    let swiped = false;
+    el.addEventListener("pointerdown", (e) => { x0 = e.clientX; swiped = false; });
+    el.addEventListener("pointerup", (e) => {
+      if (x0 === null) return;
+      const dx = e.clientX - x0;
+      x0 = null;
+      if (Math.abs(dx) > 40 && list.length > 1) {
+        swiped = true;
+        step(dx < 0 ? 1 : -1);
+      }
+    });
+    el.addEventListener("click", (e) => {
+      if (swiped) {
+        swiped = false;
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+  }
+
+  function urlsFor(p) {
+    return [...new Set([p[size], p.src, ...(p.backups || [])].filter(Boolean))];
+  }
+
+  function show() {
+    const p = list[i];
+    if (!p) return;
+    el.classList.add("loading");
+    p._u = p._u || 0;
+    img.src = p._urls[p._u];
+    img.alt = currentAlt + (list.length > 1 ? ` (photo ${i + 1} of ${list.length})` : "");
+    cap.href = p.link || "#";
+    cap.textContent = p.credit;
+    cap.hidden = !creditOn;
+    if (!img.isConnected) {
+      el.replaceChildren(img, cap, ...(nav ? [prevBtn, nextBtn, dots] : []));
+    }
+    renderNav();
+  }
+
+  function renderNav() {
+    if (nav) {
+      const multi = list.length > 1;
+      prevBtn.hidden = nextBtn.hidden = dots.hidden = !multi;
+      dots.innerHTML = multi ? list.map((_, k) => `<i class="${k === i ? "on" : ""}"></i>`).join("") : "";
+    }
+    if (thumbsEl) {
+      thumbsEl.innerHTML =
+        list.length > 1
+          ? list
+              .map((p, k) => `<button type="button" class="thumb ${k === i ? "active" : ""}" data-k="${k}" aria-label="Photo ${k + 1}"><img src="${esc(p.thumb || p.src)}" alt="" loading="lazy"></button>`)
+              .join("")
+          : "";
+      thumbsEl.querySelectorAll("img").forEach((t) => {
+        t.onerror = () => t.closest(".thumb")?.classList.add("broken");
+      });
+    }
+  }
+  if (thumbsEl) {
+    thumbsEl.addEventListener("click", (e) => {
+      const b = e.target.closest(".thumb");
+      if (!b) return;
+      i = +b.dataset.k;
+      show();
+    });
+  }
+
+  function step(d) {
+    if (list.length < 2) return;
+    i = (i + d + list.length) % list.length;
+    show();
+  }
+
+  img.onload = () => el.classList.remove("loading");
+  img.onerror = () => {
+    const p = list[i];
+    if (!p) return;
+    if (p._u < p._urls.length - 1) {
+      p._u++;
+      img.src = p._urls[p._u];
+      return;
+    }
+    // Every URL for this photo failed: drop it and move on.
+    list.splice(i, 1);
+    if (list.length) {
+      i = i % list.length;
+      show();
+    } else {
+      i = -1;
+      img.removeAttribute("src");
+      el.classList.add("loading");
+      el.innerHTML = `<span class="ph">${LEAF_SVG}</span>`;
+      check();
+    }
+  };
+
+  function check() {
+    if (list.length || pending) return;
+    if (more) {
+      const m = more;
+      more = null;
+      api.track(m());
+      return;
+    }
+    el.classList.remove("loading");
+    el.classList.add("empty");
+    el.innerHTML = `<span class="ph">${LEAF_SVG}<small>Photo unavailable</small></span>`;
+    onEmpty?.();
+  }
+
+  // Quietly test photos the viewer hasn't reached yet, so broken ones are
+  // removed before they are ever shown (only for browsable galleries).
+  function probe(item) {
+    const t = new Image();
+    let u = 0;
+    t.onload = () => { item._u = u; };
+    t.onerror = () => {
+      if (++u < item._urls.length) return void (t.src = item._urls[u]);
+      const k = list.indexOf(item);
+      if (k === -1 || k === i) return; // the visible photo handles its own failure
+      list.splice(k, 1);
+      if (k < i) i--;
+      renderNav();
+    };
+    t.src = item._urls[0];
+  }
+
+  const api = {
+    add(photos) {
+      for (const p of photos || []) {
+        if (!p || seen.has(p.src)) continue;
+        seen.add(p.src);
+        const item = { ...p, _urls: urlsFor(p), _u: 0 };
+        list.push(item);
+        if ((nav || thumbsEl) && list.length > 1) probe(item);
+      }
+      if (i === -1 && list.length) {
+        i = 0;
+        show();
+      } else renderNav();
+    },
+    track(promise) {
+      pending++;
+      Promise.resolve(promise)
+        .then((photos) => api.add(photos))
+        .catch(() => {})
+        .finally(() => {
+          pending--;
+          check();
+        });
+      return api;
+    },
+    fallback(loader) {
+      more = loader;
+      check();
+      return api;
+    },
+    showCredit() {
+      creditOn = true;
+      if (list[i]) cap.hidden = false;
+    },
+    setAlt(text) {
+      currentAlt = text;
+      if (list[i]) img.alt = text;
+    },
+    get count() {
+      return list.length;
+    },
+  };
+  return api;
 }
 
-async function fillPhoto(el, sp, opts = {}) {
-  let photo = null;
-  try {
-    photo = opts.photo !== undefined ? opts.photo : await (opts.random ? media.randomPhoto(sp) : media.primaryPhoto(sp));
-  } catch {
-    photo = null;
+/**
+ * Load a species' photos into a gallery.
+ *   inat: "always" also loads iNaturalist photos; "fallback" only does so if
+ *         the Wikipedia photo is missing or broken (used for the big grid).
+ *   shuffle: start on a random photo when several are already cached.
+ */
+function loadPhotos(el, sp, { inat = "always", shuffle: mix = false, ...opts } = {}) {
+  const g = createGallery(el, opts);
+  const cachedList = media.cachedPhotos(sp);
+  if (cachedList && cachedList.length) {
+    g.add(mix ? shuffle(cachedList) : cachedList);
+    return g;
   }
-  if (el.isConnected) renderPhoto(el, photo, opts);
-  return photo;
+  g.track(media.wiki(sp).then(media.wikiPhotos));
+  const fromInat = () => media.inat(sp).then(media.inatPhotos);
+  if (inat === "always") g.track(fromInat());
+  else g.fallback(fromInat);
+  return g;
 }
 
 const lazy = new IntersectionObserver(
@@ -113,7 +306,7 @@ const lazy = new IntersectionObserver(
       if (!e.isIntersecting) continue;
       lazy.unobserve(e.target);
       const sp = byId[e.target.dataset.photo];
-      if (sp) fillPhoto(e.target, sp, { alt: e.target.dataset.alt, size: "thumb", credit: false });
+      if (sp) loadPhotos(e.target, sp, { alt: e.target.dataset.alt, size: "thumb", credit: false, nav: false, inat: "fallback" });
     }
   },
   { rootMargin: "300px" }
@@ -392,29 +585,13 @@ function viewSpecies(id) {
     }
   }).catch(() => {});
 
-  media.allPhotos(sp).then(async (photos) => {
-    if (!hero.isConnected) return;
-    if (!photos.length) {
-      // Both sources failed (offline?) — try the cached primary anyway.
-      return fillPhoto(hero, sp, { alt: sp.common });
-    }
-    renderPhoto(hero, photos[0], { alt: sp.common });
-    if (photos.length > 1) {
-      thumbs.innerHTML = photos
-        .map((p, i) => `<button class="thumb ${i === 0 ? "active" : ""}" data-i="${i}" aria-label="Photo ${i + 1}"><img src="${esc(p.thumb || p.src)}" alt="" loading="lazy" referrerpolicy="no-referrer"></button>`)
-        .join("");
-      thumbs.addEventListener("click", (e) => {
-        const b = e.target.closest(".thumb");
-        if (!b) return;
-        thumbs.querySelectorAll(".thumb").forEach((t) => t.classList.toggle("active", t === b));
-        renderPhoto(hero, photos[+b.dataset.i], { alt: sp.common });
-      });
-    }
-    const w = await media.wiki(sp).catch(() => null);
-    const n = await media.inat(sp).catch(() => null);
+  loadPhotos(hero, sp, { alt: sp.common, thumbsEl: thumbs });
+
+  Promise.allSettled([media.wiki(sp), media.inat(sp)]).then(([w, n]) => {
+    if (!links.isConnected) return;
     const out = [];
-    if (w && !w.missing) out.push(`<a href="${esc(w.url)}" target="_blank" rel="noopener">Wikipedia ↗</a>`);
-    if (n && !n.missing) out.push(`<a href="${esc(n.url)}" target="_blank" rel="noopener">iNaturalist ↗</a>`);
+    if (w.value && !w.value.missing) out.push(`<a href="${esc(w.value.url)}" target="_blank" rel="noopener">Wikipedia ↗</a>`);
+    if (n.value && !n.value.missing) out.push(`<a href="${esc(n.value.url)}" target="_blank" rel="noopener">iNaturalist ↗</a>`);
     links.innerHTML = out.join(" · ");
   });
 
@@ -518,6 +695,16 @@ function redact(text, sp) {
   return text.replace(new RegExp(`\\b(${words.join("|")})\\b`, "gi"), "▢▢▢");
 }
 
+// When no photo at all can be loaded, show the field description instead so
+// the card or question can still be answered.
+function photoFallbackClue(el, sp) {
+  if (el.nextElementSibling?.classList.contains("fallback-clue")) return;
+  el.insertAdjacentHTML(
+    "afterend",
+    `<p class="fallback-clue"><b>No photo could be loaded — here's the field description:</b> ${esc(redact(sp.idTips, sp))}</p>`
+  );
+}
+
 function startFlashcards(list, face) {
   media.prefetch(list, { photos: true });
   let i = 0;
@@ -563,10 +750,18 @@ function startFlashcards(list, face) {
       </div>
     `;
     const cardEl = app.querySelector("#card");
-    let photoPromise = null;
-    if (face === "photo") photoPromise = fillPhoto(cardEl.querySelector(".fc-photo"), sp, { random: true, alt: "Mystery plant", credit: false });
+    let gallery = null;
+    if (face === "photo") {
+      const el = cardEl.querySelector(".fc-photo");
+      gallery = loadPhotos(el, sp, {
+        alt: "Mystery plant",
+        credit: false,
+        shuffle: true,
+        onEmpty: () => photoFallbackClue(el, sp),
+      });
+    }
 
-    const flip = async () => {
+    const flip = () => {
       if (flipped) return;
       flipped = true;
       cardEl.classList.add("flipped");
@@ -574,9 +769,15 @@ function startFlashcards(list, face) {
       cardEl.querySelector(".fc-back").hidden = false;
       app.querySelector("#rate").hidden = false;
       const backPhoto = cardEl.querySelector(".fc-back-photo");
-      backPhoto.innerHTML = `<div class="photo loading"><span class="ph">${LEAF_SVG}</span></div>`;
-      const photo = photoPromise ? await photoPromise : undefined;
-      fillPhoto(backPhoto.firstElementChild, sp, { alt: sp.common, ...(photo !== undefined ? { photo } : {}) });
+      if (gallery) {
+        // Carry the same gallery (and the photo being viewed) to the back.
+        backPhoto.append(cardEl.querySelector(".fc-photo"));
+        gallery.setAlt(sp.common);
+        gallery.showCredit();
+      } else {
+        backPhoto.innerHTML = `<div class="photo"></div>`;
+        loadPhotos(backPhoto.firstElementChild, sp, { alt: sp.common });
+      }
     };
     cardEl.addEventListener("click", (e) => {
       if (e.target.closest("a")) return;
@@ -696,7 +897,6 @@ function startQuiz(questions, mode) {
     const sp = questions[i];
     answered = false;
     const options = shuffle([sp, ...distractors(sp)]);
-    if (mode === "reverse") media.prefetch(options);
 
     const prompt =
       mode === "photo"
@@ -728,14 +928,26 @@ function startQuiz(questions, mode) {
       </section>
     `;
 
-    let mainPhoto = null;
+    let gallery = null;
     if (mode === "photo") {
       const el = app.querySelector(".quiz-photo");
-      fillPhoto(el, sp, { random: true, alt: "Mystery plant", credit: false }).then((p) => (mainPhoto = p));
+      gallery = loadPhotos(el, sp, {
+        alt: "Mystery plant",
+        credit: false,
+        shuffle: true,
+        onEmpty: () => photoFallbackClue(el, sp),
+      });
     }
     if (mode === "reverse") {
       app.querySelectorAll("[data-opt]").forEach((el, k) => {
-        fillPhoto(el, byId[el.dataset.opt], { random: true, alt: `Option ${k + 1}`, credit: false });
+        loadPhotos(el, byId[el.dataset.opt], {
+          alt: `Option ${k + 1}`,
+          credit: false,
+          nav: false,
+          size: "thumb",
+          shuffle: true,
+          inat: "fallback",
+        });
       });
     }
 
@@ -758,10 +970,9 @@ function startQuiz(questions, mode) {
         else if (b.dataset.id === id) b.classList.add("wrong");
         b.querySelector(".opt-name")?.removeAttribute("hidden");
       });
-      if (mode === "photo" && mainPhoto) {
-        const el = app.querySelector(".quiz-photo");
-        el.querySelector("img")?.setAttribute("alt", sp.common);
-        addCredit(el, mainPhoto);
+      if (gallery) {
+        gallery.setAlt(sp.common);
+        gallery.showCredit();
       }
       const fb = app.querySelector("#feedback");
       fb.className = `feedback ${ok ? "ok" : "no"}`;

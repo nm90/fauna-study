@@ -3,7 +3,7 @@
 // community photos with per-photo credits). Results are cached in
 // localStorage so each species is only fetched once a month.
 
-const CACHE_KEY = "belize-flora:media:v1";
+const CACHE_KEY = "belize-flora:media:v2";
 const TTL = 30 * 24 * 60 * 60 * 1000;
 const WIKI = "https://en.wikipedia.org/api/rest_v1/page/summary/";
 const INAT = "https://api.inaturalist.org/v1/taxa";
@@ -70,12 +70,14 @@ async function getJSON(url) {
   return res.json();
 }
 
-function sizedWikiImage(data, width = 800) {
+// Wikimedia serves (and caches) only a fixed set of thumbnail widths, so we
+// ask for one of those rather than an arbitrary size.
+function sizedWikiImage(data, width) {
   const orig = data.originalimage;
-  if (orig && orig.width <= width * 1.25) return orig.source;
+  if (orig && orig.width <= width) return orig.source;
   const thumb = data.thumbnail?.source;
   if (!thumb) return orig?.source || null;
-  // Wikimedia thumbnail URLs contain "/NNNpx-"; ask for the size we want.
+  // Thumbnail URLs contain "/NNNpx-"; swap in the width we want.
   return /\/\d+px-/.test(thumb) ? thumb.replace(/\/\d+px-/, `/${width}px-`) : thumb;
 }
 
@@ -92,8 +94,11 @@ export function wiki(sp) {
           title: d.title,
           extract: d.extract || "",
           url: d.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${title}`,
-          image: sizedWikiImage(d, 800),
-          thumb: sizedWikiImage(d, 400),
+          image: sizedWikiImage(d, 960),
+          thumb: sizedWikiImage(d, 500),
+          // Backups in case a resized thumbnail is refused.
+          apiThumb: d.thumbnail?.source || null,
+          original: d.originalimage?.source || null,
         });
       } catch (e) {
         if (e instanceof NotFound) return store(sp.id, "wiki", { missing: true });
@@ -105,6 +110,16 @@ export function wiki(sp) {
 
 function inatSize(url, size) {
   return url ? url.replace(/\/(square|small|medium|large|original)\./, `/${size}.`) : url;
+}
+
+function inatPhoto(p) {
+  const base = p.medium_url || p.url;
+  return {
+    src: inatSize(base, "large"),
+    thumb: inatSize(base, "medium"),
+    backups: [inatSize(base, "medium"), inatSize(base, "small")],
+    credit: p.attribution || "iNaturalist contributor",
+  };
 }
 
 /** iNaturalist photos: { url, photos: [{ src, thumb, credit }] } or { missing: true }. */
@@ -126,19 +141,8 @@ export function inat(sp) {
         .map((tp) => tp.photo)
         .filter((p) => p?.medium_url || p?.url)
         .slice(0, 8)
-        .map((p) => ({
-          src: inatSize(p.medium_url || p.url, "large"),
-          thumb: inatSize(p.medium_url || p.url, "medium"),
-          credit: p.attribution || "iNaturalist contributor",
-        }));
-      if (!photos.length && t.default_photo) {
-        const p = t.default_photo;
-        photos.push({
-          src: inatSize(p.medium_url, "large"),
-          thumb: inatSize(p.medium_url, "medium"),
-          credit: p.attribution || "iNaturalist contributor",
-        });
-      }
+        .map(inatPhoto);
+      if (!photos.length && t.default_photo) photos.push(inatPhoto(t.default_photo));
       return store(sp.id, "inat", {
         url: `https://www.inaturalist.org/taxa/${t.id}`,
         photos,
@@ -147,50 +151,32 @@ export function inat(sp) {
   );
 }
 
-/**
- * Best single photo for a species: the Wikipedia lead image, falling back to
- * iNaturalist. Resolves to { src, thumb, credit, link } or null.
- */
-export async function primaryPhoto(sp) {
-  try {
-    const w = await wiki(sp);
-    if (!w.missing && w.image) {
-      return { src: w.image, thumb: w.thumb, credit: "Wikipedia", link: w.url };
-    }
-  } catch {
-    /* try iNaturalist instead */
-  }
-  try {
-    const n = await inat(sp);
-    if (!n.missing && n.photos.length) return { ...n.photos[0], link: n.url };
-  } catch {
-    /* offline */
-  }
-  return null;
+/** Photo objects from a Wikipedia summary result (0 or 1 items). */
+export function wikiPhotos(w) {
+  if (!w || w.missing || !w.image) return [];
+  return [
+    {
+      src: w.image,
+      thumb: w.thumb || w.image,
+      backups: [w.apiThumb, w.original].filter(Boolean),
+      credit: "Wikipedia",
+      link: w.url,
+    },
+  ];
 }
 
-/** All known photos (Wikipedia first, then iNaturalist). */
-export async function allPhotos(sp) {
-  const [w, n] = await Promise.allSettled([wiki(sp), inat(sp)]);
-  const list = [];
-  if (w.status === "fulfilled" && !w.value.missing && w.value.image) {
-    list.push({ src: w.value.image, thumb: w.value.thumb, credit: "Wikipedia", link: w.value.url });
-  }
-  if (n.status === "fulfilled" && !n.value.missing) {
-    for (const p of n.value.photos) list.push({ ...p, link: n.value.url });
-  }
-  return list;
+/** Photo objects from an iNaturalist result. */
+export function inatPhotos(n) {
+  if (!n || n.missing) return [];
+  return n.photos.map((p) => ({ ...p, link: n.url }));
 }
 
-/** A random photo, using any cached iNaturalist photos for variety. */
-export async function randomPhoto(sp) {
-  const n = cached(sp.id, "inat");
+/** Every photo we already have cached for a species, or null if a source is still unknown. */
+export function cachedPhotos(sp) {
   const w = cached(sp.id, "wiki");
-  const pool = [];
-  if (w && !w.missing && w.image) pool.push({ src: w.image, thumb: w.thumb, credit: "Wikipedia", link: w.url });
-  if (n && !n.missing) for (const p of n.photos.slice(0, 5)) pool.push({ ...p, link: n.url });
-  if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
-  return primaryPhoto(sp);
+  const n = cached(sp.id, "inat");
+  if (!w || !n) return null;
+  return [...wikiPhotos(w), ...inatPhotos(n)];
 }
 
 /** Warm the cache for a set of species in the background. */
